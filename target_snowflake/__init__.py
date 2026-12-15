@@ -338,6 +338,18 @@ def persist_lines(config, lines, table_cache=None, file_format_type: FileFormatT
                 row_count[stream] = 0
                 total_row_count[stream] = 0
 
+        elif t == 'EXECUTE_SQL':
+            if execute_sql_meant_for_snowflake(o, config):
+                # Write everything received before the message, then run the SQL
+                if sum(row_count.values()) > 0:
+                    flushed_state = flush_streams(records_to_load, row_count, stream_to_sync, config, state,
+                                                  flushed_state, archive_load_files_data,
+                                                  schema_failed_streams=schema_failed_streams)
+                    flush_timestamp = datetime.utcnow()
+                emit_state(copy.deepcopy(flushed_state))
+                DbSync(config).query(o['sql'])
+                LOGGER.info('EXECUTE_SQL done: %s', o['sql'])
+
         elif t == 'ACTIVATE_VERSION':
             LOGGER.debug('ACTIVATE_VERSION message')
 
@@ -364,6 +376,25 @@ def persist_lines(config, lines, table_cache=None, file_format_type: FileFormatT
 
     # emit latest state
     emit_state(copy.deepcopy(flushed_state))
+
+
+def execute_sql_meant_for_snowflake(message, config) -> bool:
+    """EXECUTE_SQL: {"type": "EXECUTE_SQL", "target": "snowflake" | [...], "sql": "..."}.
+    True when the SQL is meant for snowflake and may run; raises on an invalid or refused message."""
+    targets = message.get('target')
+    if isinstance(targets, str):
+        targets = [targets]
+    if not isinstance(targets, list) or not targets:
+        raise Exception(f"'target' is required in EXECUTE_SQL (a target type or a list): {message}")
+    if 'snowflake' not in targets:
+        LOGGER.info('EXECUTE_SQL for %s skipped: not meant for snowflake', ', '.join(map(str, targets)))
+        return False
+    sql = message.get('sql')
+    if not isinstance(sql, str) or not sql.strip():
+        raise Exception(f"'sql' is required in EXECUTE_SQL: {message}")
+    if config.get('disable_execute_sql'):
+        raise Exception('EXECUTE_SQL refused: disable_execute_sql is set in the target config')
+    return True
 
 
 # pylint: disable=too-many-arguments
