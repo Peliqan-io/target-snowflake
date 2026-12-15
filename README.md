@@ -234,3 +234,15 @@ Full list of options in `config.json`:
 Apache License Version 2.0
 
 See [LICENSE](LICENSE) to see the full text.
+
+## EXECUTE_SQL
+
+A tap can ask the target to run SQL with a Peliqan Singer message:
+
+```json
+{"type": "EXECUTE_SQL", "target": "snowflake", "sql": "DELETE FROM my_schema.orders WHERE status = 'void'"}
+```
+
+- `target` is a target type or a list of them. target-snowflake runs the SQL only if `snowflake` is listed; otherwise it logs that it skipped it.
+- Before running it, the target loads every stream's buffered records and emits the state. The next message is read only after the SQL ran. A failing statement fails the run.
+- `disable_execute_sql: true` refuses the message (the run fails).
