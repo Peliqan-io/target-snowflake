@@ -346,9 +346,17 @@ def persist_lines(config, lines, table_cache=None, file_format_type: FileFormatT
                                                   flushed_state, archive_load_files_data,
                                                   schema_failed_streams=schema_failed_streams)
                     flush_timestamp = datetime.utcnow()
+                sql = o['sql']
+                schema = config.get('default_target_schema')
+                try:
+                    # Unqualified table names resolve to the configured schema
+                    DbSync(config).query(([f'USE SCHEMA {schema}'] if schema else []) + [sql])
+                except Exception as ex:
+                    # The SQL itself is not logged: it can carry data
+                    raise Exception(f'EXECUTE_SQL failed ({len(sql)} chars): {type(ex).__name__}') from None
+                LOGGER.info('EXECUTE_SQL done (%s chars)', len(sql))
+                # STATE only after the SQL ran: a failing SQL must not leave a bookmark past it
                 emit_state(copy.deepcopy(flushed_state))
-                DbSync(config).query(o['sql'])
-                LOGGER.info('EXECUTE_SQL done: %s', o['sql'])
 
         elif t == 'ACTIVATE_VERSION':
             LOGGER.debug('ACTIVATE_VERSION message')
@@ -385,13 +393,13 @@ def execute_sql_meant_for_snowflake(message, config) -> bool:
     if isinstance(targets, str):
         targets = [targets]
     if not isinstance(targets, list) or not targets:
-        raise Exception(f"'target' is required in EXECUTE_SQL (a target type or a list): {message}")
+        raise Exception("'target' is required in EXECUTE_SQL (a target type or a list)")
     if 'snowflake' not in targets:
         LOGGER.info('EXECUTE_SQL for %s skipped: not meant for snowflake', ', '.join(map(str, targets)))
         return False
     sql = message.get('sql')
     if not isinstance(sql, str) or not sql.strip():
-        raise Exception(f"'sql' is required in EXECUTE_SQL: {message}")
+        raise Exception("'sql' is required in EXECUTE_SQL")
     if config.get('disable_execute_sql'):
         raise Exception('EXECUTE_SQL refused: disable_execute_sql is set in the target config')
     return True

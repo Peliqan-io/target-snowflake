@@ -244,5 +244,7 @@ A tap can ask the target to run SQL with a Peliqan Singer message:
 ```
 
 - `target` is a target type or a list of them. target-snowflake runs the SQL only if `snowflake` is listed; otherwise it logs that it skipped it.
-- Before running it, the target loads every stream's buffered records and emits the state. The next message is read only after the SQL ran. A failing statement fails the run.
+- Unqualified table names resolve to `default_target_schema` (`USE SCHEMA` runs first). A failing statement fails the run.
+- The SQL runs after everything received before the message was written. The state covering those records is emitted only after the SQL succeeded, so a failing SQL never leaves a bookmark past it. If the run fails after the SQL succeeded, the next run can send it again: write SQL that is safe to run twice (e.g. `DELETE ... WHERE`, `CREATE ... IF NOT EXISTS`).
+- The SQL text is not logged, and errors name only its length and the error type, because the SQL can carry data.
 - `disable_execute_sql: true` refuses the message (the run fails).
