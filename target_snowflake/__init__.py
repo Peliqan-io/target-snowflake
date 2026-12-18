@@ -116,6 +116,7 @@ def persist_lines(config, lines, table_cache=None, file_format_type: FileFormatT
     archive_load_files = config.get('archive_load_files', False)
     archive_load_files_data = {}
     schema_failed_streams = set()
+    sql_db = None  # DbSync for EXECUTE_SQL, created on the first one
 
     # Loop over lines from stdin
     for line in lines:
@@ -346,15 +347,9 @@ def persist_lines(config, lines, table_cache=None, file_format_type: FileFormatT
                                                   flushed_state, archive_load_files_data,
                                                   schema_failed_streams=schema_failed_streams)
                     flush_timestamp = datetime.utcnow()
-                sql = o['sql']
-                schema = config.get('default_target_schema')
-                try:
-                    # Unqualified table names resolve to the configured schema
-                    DbSync(config).query(([f'USE SCHEMA {schema}'] if schema else []) + [sql])
-                except Exception as ex:
-                    # The SQL itself is not logged: it can carry data
-                    raise Exception(f'EXECUTE_SQL failed ({len(sql)} chars): {type(ex).__name__}') from None
-                LOGGER.info('EXECUTE_SQL done (%s chars)', len(sql))
+                if sql_db is None:
+                    sql_db = DbSync(config)
+                execute_sql(sql_db, config, o['sql'])
                 # STATE only after the SQL ran: a failing SQL must not leave a bookmark past it
                 emit_state(copy.deepcopy(flushed_state))
 
@@ -388,21 +383,39 @@ def persist_lines(config, lines, table_cache=None, file_format_type: FileFormatT
 
 def execute_sql_meant_for_snowflake(message, config) -> bool:
     """EXECUTE_SQL: {"type": "EXECUTE_SQL", "target": "snowflake" | [...], "sql": "..."}.
-    True when the SQL is meant for snowflake and may run; raises on an invalid or refused message."""
+    True when the SQL is meant for snowflake (case-insensitive) and may run (config
+    enable_execute_sql); raises on an invalid or refused message."""
     targets = message.get('target')
     if isinstance(targets, str):
         targets = [targets]
-    if not isinstance(targets, list) or not targets:
+    if not isinstance(targets, list) or not targets or not all(isinstance(t, str) for t in targets):
         raise Exception("'target' is required in EXECUTE_SQL (a target type or a list)")
-    if 'snowflake' not in targets:
-        LOGGER.info('EXECUTE_SQL for %s skipped: not meant for snowflake', ', '.join(map(str, targets)))
+    if 'snowflake' not in [t.strip().lower() for t in targets]:
+        LOGGER.warning('EXECUTE_SQL for %s skipped: not meant for snowflake', ', '.join(targets))
         return False
     sql = message.get('sql')
     if not isinstance(sql, str) or not sql.strip():
         raise Exception("'sql' is required in EXECUTE_SQL")
-    if config.get('disable_execute_sql'):
-        raise Exception('EXECUTE_SQL refused: disable_execute_sql is set in the target config')
+    if not config.get('enable_execute_sql'):
+        raise Exception('EXECUTE_SQL refused: enable_execute_sql is not set in the target config')
     return True
+
+
+def execute_sql(db: DbSync, config, sql: str) -> None:
+    """Run EXECUTE_SQL text with execute_string: no parameter binding (a % stays a %) and
+    several statements per message work. Unqualified names resolve to default_target_schema."""
+    schema = config.get('default_target_schema')
+    try:
+        with db.open_connection() as connection:
+            if schema:
+                connection.cursor().execute(f'USE SCHEMA {schema}')
+            for _ in connection.execute_string(sql):
+                pass
+    except Exception as ex:
+        # The SQL itself is not logged: it can carry data. errno/sqlstate say what failed.
+        raise Exception(f'EXECUTE_SQL failed ({len(sql)} chars): {type(ex).__name__} '
+                        f'(errno {getattr(ex, "errno", None)}, sqlstate {getattr(ex, "sqlstate", None)})') from None
+    LOGGER.info('EXECUTE_SQL done (%s chars)', len(sql))
 
 
 # pylint: disable=too-many-arguments

@@ -240,11 +240,15 @@ See [LICENSE](LICENSE) to see the full text.
 A tap can ask the target to run SQL with a Peliqan Singer message:
 
 ```json
-{"type": "EXECUTE_SQL", "target": "snowflake", "sql": "DELETE FROM my_schema.orders WHERE status = 'void'"}
+{"type": "EXECUTE_SQL", "target": "snowflake", "sql": "DELETE FROM orders WHERE status = 'void'"}
 ```
 
-- `target` is a target type or a list of them. target-snowflake runs the SQL only if `snowflake` is listed; otherwise it logs that it skipped it.
-- Unqualified table names resolve to `default_target_schema` (`USE SCHEMA` runs first). A failing statement fails the run.
-- The SQL runs after everything received before the message was written. The state covering those records is emitted only after the SQL succeeded, so a failing SQL never leaves a bookmark past it. If the run fails after the SQL succeeded, the next run can send it again: write SQL that is safe to run twice (e.g. `DELETE ... WHERE`, `CREATE ... IF NOT EXISTS`).
-- The SQL text is not logged, and errors name only its length and the error type, because the SQL can carry data.
-- `disable_execute_sql: true` refuses the message (the run fails).
+- `target` is a target type or a list of them, matched case-insensitively. A message for another target is skipped with a warning.
+- **Off by default.** The target runs the SQL only when its config sets `enable_execute_sql: true`; otherwise a message meant for it fails the run. Turn it on only for connections whose connector scripts you trust: the SQL runs with the target's own login.
+- The SQL runs after everything received before the message was written, and the next message is read only after it finished. A failing statement fails the run.
+- If the run fails after the SQL succeeded, the next run can send it again: write SQL that is safe to run twice (e.g. `DELETE ... WHERE`, `CREATE ... IF NOT EXISTS`).
+- The SQL text is not logged, and errors show only its length, the error type and the database's error code, because the SQL can carry data.
+- Unqualified table names resolve to `default_target_schema`.
+- The SQL is sent as is (no parameter binding, so `%` needs no escaping), and one message can hold several statements.
+- The state covering the rows written before the message is emitted only after the SQL succeeded.
+- Do not ALTER or DROP a table this run is still loading: the target does not re-read the table until a changed SCHEMA message arrives.
